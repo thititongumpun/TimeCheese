@@ -744,216 +744,19 @@ async fn open_appsmith_filler(app: tauri::AppHandle, url: String, rows_json: Str
 }
 
 // Park autofill. The msync /parking page embeds the Appsmith "parking-master" app in a
-// cross-origin iframe (same wrapper pattern as the timesheet filler). Selectors below are
-// best-effort until confirmed live — the floating panel lists the page's real t--widget-*
-// names so they can be pinned; see docs/plans/park-msync-autofill-handoff.md.
-const PARK_FILL_SCRIPT: &str = r#"
-(() => {
-  // Duo SSO "Update macOS" nag — auto-click "Skip for now" (same as timesheet filler).
-  (function autoSkipDuo() {
-    let tries = 60;
-    const t = setInterval(() => {
-      const el = [...document.querySelectorAll('a, button')]
-        .find((n) => n.textContent.trim() === 'Skip for now');
-      if (el) { el.click(); clearInterval(t); }
-      else if (--tries <= 0) clearInterval(t);
-    }, 500);
-  })();
+// cross-origin iframe (same wrapper pattern as the timesheet filler) and submits via API.
+const MSYNC_PARK_CORE: &str = include_str!("../scripts/msync-park-core.js");
+const PARK_FILL_SCRIPT: &str = include_str!("../scripts/appsmith-park-fill.js");
 
-  // The app shows a "Refresh Login" button when its token is stale — click it wherever it
-  // appears (runs in every frame; text match keeps it selector-free).
-  (function autoRefreshLogin() {
-    let tries = 120;
-    const t = setInterval(() => {
-      const el = [...document.querySelectorAll('a, button')]
-        .find((n) => /refresh\s*login/i.test(n.textContent));
-      if (el) { el.click(); clearInterval(t); }
-      else if (--tries <= 0) clearInterval(t);
-    }, 500);
-  })();
-
-  // Reuse path: window already open, Rust evals this in the top frame with fresh values.
-  window.__timesh1tSendCard = (card, carType, plate) => {
-    try { location.hash = ''; } catch (e) {} // clear a stale done-signal from the last run
-    const msg = { type: 'TIMESH1T_CARD', card, carType, plate };
-    window.postMessage(msg, '*');
-    [...document.querySelectorAll('iframe')].forEach((f) => {
-      try { f.contentWindow.postMessage(msg, '*'); } catch (e) {}
-    });
-  };
-
-  // Non-appsmith frames only relay the submit-done signal into the top frame's URL hash,
-  // which Rust polls (the sandboxed webview has no Tauri IPC).
-  if (!location.hostname.includes('appsmith')) {
-    window.addEventListener('message', (e) => {
-      if (typeof e.data === 'string' && e.data.indexOf('TIMESH1T_PARK_DONE:') === 0 && window.top === window) {
-        try { location.hash = 'timesh1t_park_done_' + e.data.split(':')[1]; } catch (err) {}
-      }
-    });
-    return;
-  }
-
-  let CARD = __CARD__;
-  let CAR_TYPE = __CAR_TYPE__; // Msync dropdown text, e.g. "รถยนต์" / "มอเตอร์ไซต์"
-  let PLATE = __PLATE__;       // the user's vehicle from the app's Supabase table
-  const STEP_WAIT = 4000;      // msync loads slowly — settle time after each page transition
-
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  function waitFor(selector, timeoutMs = 30000) {
-    return new Promise((resolve, reject) => {
-      const t0 = Date.now();
-      const tick = () => {
-        const el = document.querySelector(selector);
-        if (el) return resolve(el);
-        if (Date.now() - t0 > timeoutMs) return reject(new Error('timeout waiting for ' + selector));
-        setTimeout(tick, 200);
-      };
-      tick();
-    });
-  }
-
-  // React-controlled inputs need the native value setter + an 'input' event.
-  function setNativeValue(el, value) {
-    const proto = el instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  // ===== Flow (from live HTML, 2026-07-14): "สำหรับพนักงาน (1ชั่วโมง)" button →
-  // "Registered Vehicle" tab → car type select → card no input → license plate select
-  // → Submit. Car type + plate come from the vehicle picked on the Park page. =====
-
-  // Appsmith select: open, type into the popover filter (options are virtualized),
-  // click the match. Options are query-backed and can take seconds to render on a slow
-  // msync — poll for them instead of a one-shot wait. Fuzzy fallback, then first option.
-  async function setSelect(idx, value) {
-    const btn = [...document.querySelectorAll('button.select-button')][idx];
-    if (!btn) throw new Error('select #' + idx + ' not found');
-    btn.click();
-    // Wait until the popover has real options, not just until it exists.
-    await waitFor('.select-popover-wrapper .menu-item-text', 15000);
-    const pick = () => {
-      const opts = [...document.querySelectorAll('.select-popover-wrapper .menu-item-text')];
-      return opts.find((o) => o.textContent.trim() === value)
-        || opts.find((o) => o.textContent.replace(/\s/g, '').includes(value.replace(/\s/g, '')))
-        || null;
-    };
-    const filter = document.querySelector('.select-popover-wrapper input.bp3-input');
-    if (filter) { setNativeValue(filter, value); }
-    // Poll up to ~6s for the match to render (filter re-queries on a slow backend).
-    let opt = null;
-    for (let i = 0; i < 20 && !opt; i++) { opt = pick(); if (!opt) await sleep(300); }
-    if (!opt && filter) { setNativeValue(filter, ''); await sleep(800); opt = pick(); }
-    if (!opt) opt = document.querySelector('.select-popover-wrapper .menu-item-text');
-    if (!opt) throw new Error('no option matching "' + value + '" in select #' + idx);
-    (opt.closest('a') || opt).click();
-    await sleep(400);
-  }
-
-  // The card no field is a bare .bp3-input — exclude the select popover's filter input.
-  function cardInput() {
-    return [...document.querySelectorAll('input.bp3-input[type="text"], input.bp3-input:not([type])')]
-      .find((i) => !i.closest('.select-popover-wrapper')) || null;
-  }
-
-  let panel = null;
-  function report(msg) {
-    if (!panel) {
-      panel = document.createElement('div');
-      Object.assign(panel.style, {
-        position: 'fixed', bottom: '20px', left: '20px', zIndex: 999999, maxWidth: '420px',
-        maxHeight: '40vh', overflow: 'auto', padding: '10px 14px', background: '#1f2937',
-        color: '#fff', borderRadius: '8px', fontSize: '12px', fontFamily: 'monospace',
-        whiteSpace: 'pre-wrap', boxShadow: '0 2px 8px rgba(0,0,0,.35)',
-      });
-      panel.onclick = () => panel.remove();
-      document.body.appendChild(panel);
-    }
-    panel.textContent += msg + '\n';
-  }
-
-  function listWidgets() {
-    const names = new Set();
-    document.querySelectorAll('[class*="t--widget-"]').forEach((el) => {
-      [...el.classList].forEach((c) => { if (c.startsWith('t--widget-')) names.add(c); });
-    });
-    report('widgets: ' + ([...names].join(', ') || '(none found)'));
-  }
-
-  let running = false;
-  async function fill() {
-    if (!CARD || running) return;
-    running = true;
-    try {
-      // Steps 1-2 only apply on the landing page — a refill in an already-open form skips them.
-      if (!document.querySelector('button.select-button')) {
-        // 1. "สำหรับพนักงาน (1ชั่วโมง)" — long wait: app boot + auto refresh-login run first.
-        (await waitFor('.t--widget-sjinfinite button', 60000)).click();
-        await sleep(STEP_WAIT);
-        // 2. "Registered Vehicle" tab (skip when already selected)
-        const tab = await (async () => {
-          for (let i = 0; i < 150; i++) {
-            const s = [...document.querySelectorAll('span')]
-              .find((n) => n.textContent.trim() === 'Registered Vehicle');
-            if (s) return s;
-            await sleep(200);
-          }
-          throw new Error('timeout waiting for Registered Vehicle tab');
-        })();
-        if (!tab.className.includes('is-selected')) { tab.click(); await sleep(STEP_WAIT); }
-        await waitFor('button.select-button', 20000);
-        await sleep(STEP_WAIT);
-      }
-      // 3. car type
-      await setSelect(0, CAR_TYPE);
-      // 4. card no
-      const input = cardInput();
-      if (!input) throw new Error('card no input not found');
-      setNativeValue(input, CARD);
-      await sleep(300);
-      // 5. license plate
-      await setSelect(1, PLATE);
-      await sleep(400);
-      // 6. Submit (text-matched; polled — the button can render late on slow loads)
-      let submit = null;
-      for (let i = 0; i < 25 && !submit; i++) {
-        submit = [...document.querySelectorAll('button')]
-          .find((b) => !b.className.includes('select-button') && b.textContent.trim() === 'Submit') || null;
-        if (!submit) await sleep(400);
-      }
-      if (!submit) throw new Error('Submit button not found');
-      submit.click();
-      await sleep(1200);
-      report('submitted card ' + CARD);
-      // Signal T1meSh1t (URL-hash back-channel, same as the timesheet filler).
-      try { window.top.postMessage('TIMESH1T_PARK_DONE:' + CARD, '*'); } catch (e) {}
-      if (window.top === window) { try { location.hash = 'timesh1t_park_done_' + CARD; } catch (e) {} }
-    } catch (e) {
-      report('fill failed: ' + e.message);
-      listWidgets();
-    }
-    running = false;
-  }
-
-  window.addEventListener('message', (e) => {
-    if (e.data && e.data.type === 'TIMESH1T_CARD' && typeof e.data.card === 'string') {
-      CARD = e.data.card;
-      if (typeof e.data.carType === 'string') CAR_TYPE = e.data.carType;
-      if (typeof e.data.plate === 'string') PLATE = e.data.plate;
-      fill();
-    }
-  });
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', fill);
-  } else {
-    fill();
-  }
-})();
-"#;
+fn build_park_fill_script(card: &str, car_type_js: &str, plate_js: &str) -> String {
+    format!(
+        "{MSYNC_APPSMITH_CORE}\n{MSYNC_PARK_CORE}\n{}",
+        PARK_FILL_SCRIPT
+            .replace("__CARD__", &format!("\"{card}\""))
+            .replace("__CAR_TYPE__", car_type_js)
+            .replace("__PLATE__", plate_js)
+    )
+}
 
 // Park submit-done poll — same URL-hash back-channel as spawn_done_poll, but for the
 // "park" window; the hash carries the submitted card no., emitted as "park-filled".
@@ -1011,10 +814,7 @@ async fn open_park_window(
         spawn_park_done_poll(app.clone());
         return Ok(());
     }
-    let script = PARK_FILL_SCRIPT
-        .replace("__CARD__", &format!("\"{card}\""))
-        .replace("__CAR_TYPE__", &car_type_js)
-        .replace("__PLATE__", &plate_js);
+    let script = build_park_fill_script(&card, &car_type_js, &plate_js);
     tauri::WebviewWindowBuilder::new(
         &app,
         "park",
@@ -1373,6 +1173,21 @@ mod tests {
         assert!(!script.contains("__ROWS__"));
         assert!(!script.contains(concat!("t--widget-", "button6copy")));
         assert!(!script.contains(concat!("t--widget-", "table_create")));
+    }
+
+    #[test]
+    fn build_park_fill_script_embeds_cores_and_params_without_legacy_selectors() {
+        let script = build_park_fill_script("123", "\"รถยนต์\"", "\"กข 1234\"");
+        assert!(script.contains("__timesh1tMsyncCore"));
+        assert!(script.contains("__timesh1tParkCore"));
+        assert!(script.contains("\"123\""));
+        assert!(script.contains("\"กข 1234\""));
+        assert!(!script.contains("__CARD__"));
+        assert!(!script.contains("__CAR_TYPE__"));
+        assert!(!script.contains("__PLATE__"));
+        assert!(!script.contains(concat!("t--widget-", "sjinfinite")));
+        assert!(!script.contains(concat!("select-popover-", "wrapper")));
+        assert!(!script.contains(concat!("Registered ", "Vehicle")));
     }
 }
 
