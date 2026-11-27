@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'preact/hooks'
+import { useState, useEffect, useRef } from 'preact/hooks'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -12,7 +12,7 @@ import { APPSMITH_URL } from '../lib/appsmith'
 import { prunedRuns } from '../lib/fillLog'
 import { ymd, periodStart, missingWorkdays } from '../lib/missing-days'
 import { isHolidayRow, upcomingHolidays, HOLIDAY_PROJECT_NAME } from '../lib/holiday'
-import { validateTimeslot, DAY_START, DAY_END, type Slot } from '../lib/timeslot'
+import { validateTimeslot, workedMinutes, DAY_START, DAY_END, type Slot } from '../lib/timeslot'
 import { TimesheetTable } from '../components/timesheets/TimesheetTable'
 import { TimesheetFilters } from '../components/timesheets/TimesheetFilters'
 import { TimesheetModal } from '../components/timesheets/TimesheetModal'
@@ -167,6 +167,8 @@ export function Home() {
   const [holidays, setHolidays] = useState<Holiday[]>([])
   const [holidayDismissed, setHolidayDismissed] = useState(false)
   const [addingHolidayDate, setAddingHolidayDate] = useState<string | null>(null)
+  const pendingSentRef = useRef<TimesheetWithProject[]>([])
+  const loadTimesheetsRef = useRef<() => void>(() => {})
 
   async function loadTimesheets() {
     if (timesheets.length === 0) setLoading(true)
@@ -248,6 +250,42 @@ export function Home() {
 
   useEffect(() => { loadProjects() }, [])
   useEffect(() => { loadTimesheets() }, [filters])
+  loadTimesheetsRef.current = loadTimesheets
+
+  // Registered once for Home's lifetime — avoids stacking listeners across sends or retries.
+  useEffect(() => {
+    if (!isTauri) return
+    const unlistening = listen<number>('appsmith-filled', async ({ payload: filled }) => {
+      const sent = pendingSentRef.current
+      if (sent.length === 0) return
+      pendingSentRef.current = []
+      const done = sent.slice(0, filled)
+      const run: FillRun = {
+        at: new Date().toISOString(),
+        filled: done.length,
+        total: sent.length,
+        entries: done.map((t) => ({
+          date: t.date_memo.slice(0, 10),
+          projectNo: t.projects?.project_no ?? '',
+          description: t.ai_summary || t.description, // what was actually sent into Memo
+        })),
+      }
+      const log = [run, ...readFillLog()].slice(0, 50)
+      localStorage.setItem('appsmith_fill_log', JSON.stringify(log))
+      setFillLog(log)
+      if (done.length === 0) {
+        setError('Msync fill failed — no entries were created.')
+        return
+      }
+      const { error } = await updateTimesheets(done.map((t) => t.id), { is_complete: true })
+      if (error) setError(error.message)
+      else {
+        setActionMessage(`Msync: ${done.length}/${sent.length} entries created — marked done.`)
+        loadTimesheetsRef.current()
+      }
+    })
+    return () => { unlistening.then((unlisten) => unlisten()) }
+  }, [])
 
   // ponytail: auto-dismiss the action banner after 5s
   useEffect(() => {
@@ -415,7 +453,7 @@ export function Home() {
     loadTimesheets()
   }
 
-  // Opens Appsmith in a Tauri webview with a fill script injected (Rust command).
+  // Opens Appsmith in a Tauri webview with the API fill script injected (Rust command).
   async function handleSendToAppsmith() {
     // Same order as ROWS in the fill script, so "first n filled" maps back to these.
     // Holiday rows are dropped — Msync fills holidays itself, sending them would double-book.
@@ -426,50 +464,28 @@ export function Home() {
       return
     }
     const skipped = selected.length - sent.length
-    const rows = sent.map((t) => ({
-      date: t.date_memo, // raw ISO — the fill script formats it for the date picker
-      projectNo: t.projects?.project_no ?? '',
-      // Non-project rows (project_no MFE260055) pick the task by this name; ignored otherwise.
-      taskName: t.projects?.project_name ?? '',
-      // Msync's Memo gets the AI summary; fall back to the raw description when absent.
-      description: t.ai_summary || t.description,
-      // "HH:MM:SS" or null (pre-v4.1.0 rows) — null leaves Msync's 09:00/18:00 defaults.
-      startTime: t.start_time,
-      endTime: t.end_time,
-    }))
+    const rows = sent.map((t) => {
+      const startTime = (t.start_time ?? DAY_START).slice(0, 5)
+      const endTime = (t.end_time ?? DAY_END).slice(0, 5)
+      return {
+        date: t.date_memo.slice(0, 10),
+        projectNo: t.projects?.project_no ?? '',
+        // Non-project rows (project_no MFE260055) pick the task by this name; ignored otherwise.
+        taskName: t.projects?.project_name ?? '',
+        // Msync's Memo gets the AI summary; fall back to the raw description when absent.
+        description: t.ai_summary || t.description,
+        startTime,
+        endTime,
+        effort: workedMinutes(startTime, endTime) / 60,
+      }
+    })
     setActionMessage(null)
+    pendingSentRef.current = sent
     try {
       await invoke('open_appsmith_filler', { url: APPSMITH_URL, rowsJson: JSON.stringify(rows) })
-      setActionMessage(`Appsmith opened with ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} — click "Fill" on the form page.${skipped ? ` — ${skipped} holiday entr${skipped === 1 ? 'y' : 'ies'} skipped.` : ''}`)
-      // Fired by Rust with the number of rows the fill script actually created in msync.
-      const unlisten = await listen<number>('appsmith-filled', async ({ payload: filled }) => {
-        unlisten()
-        const done = sent.slice(0, filled)
-        const run: FillRun = {
-          at: new Date().toISOString(),
-          filled: done.length,
-          total: sent.length,
-          entries: done.map((t) => ({
-            date: t.date_memo.slice(0, 10),
-            projectNo: t.projects?.project_no ?? '',
-            description: t.ai_summary || t.description, // what was actually pasted into Memo
-          })),
-        }
-        const log = [run, ...fillLog].slice(0, 50)
-        localStorage.setItem('appsmith_fill_log', JSON.stringify(log))
-        setFillLog(log)
-        if (done.length === 0) {
-          setError('Msync fill failed — no entries were created.')
-          return
-        }
-        const { error } = await updateTimesheets(done.map((t) => t.id), { is_complete: true })
-        if (error) setError(error.message)
-        else {
-          setActionMessage(`Appsmith: ${done.length}/${sent.length} entries created in msync — marked done.`)
-          loadTimesheets()
-        }
-      })
+      setActionMessage(`Msync opened with ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} — click "Send" inside Msync.${skipped ? ` — ${skipped} holiday entr${skipped === 1 ? 'y' : 'ies'} skipped.` : ''}`)
     } catch (err) {
+      pendingSentRef.current = []
       setError(err instanceof Error ? err.message : String(err))
     }
   }

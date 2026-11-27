@@ -669,330 +669,17 @@ async fn agent_status(provider: Provider) -> AgentStatus {
     })
 }
 
-// Injected into the Appsmith page. Plain DOM only — the remote webview gets no Tauri IPC.
+// Injected into the Appsmith page. Plain JS only — the remote webview gets no Tauri IPC.
 // __ROWS__ is replaced with the selected rows' JSON before injection.
-const APPSMITH_FILL_SCRIPT: &str = r#"
-(() => {
-  // Duo SSO interjects an "Update macOS" nag page — auto-click "Skip for now" when it shows.
-  (function autoSkipDuo() {
-    let tries = 60;
-    const t = setInterval(() => {
-      const el = [...document.querySelectorAll('a, button')]
-        .find((n) => n.textContent.trim() === 'Skip for now');
-      if (el) { el.click(); clearInterval(t); }
-      else if (--tries <= 0) clearInterval(t);
-    }, 500);
-  })();
+const MSYNC_APPSMITH_CORE: &str = include_str!("../scripts/msync-appsmith-core.js");
+const APPSMITH_FILL_SCRIPT: &str = include_str!("../scripts/appsmith-timesheet-fill.js");
 
-  // Reuse path: when the window already exists (user stays logged in), Rust evals this in
-  // the top frame with fresh rows instead of rebuilding the window (which would force a
-  // full SSO re-login). Relays the rows to every frame; the Appsmith one picks them up.
-  window.__timesh1tSendRows = (rows) => {
-    try { location.hash = ''; } catch (e) {} // clear a stale done-signal from the last run
-    const msg = { type: 'TIMESH1T_ROWS', rows };
-    window.postMessage(msg, '*'); // covers the no-iframe case (direct Appsmith URL)
-    [...document.querySelectorAll('iframe')].forEach((f) => {
-      try { f.contentWindow.postMessage(msg, '*'); } catch (e) {}
-    });
-  };
-
-  // msync embeds the real Appsmith app in a cross-origin iframe; this script is injected
-  // into every frame and only activates inside the Appsmith one. Non-appsmith frames just
-  // relay the fill-done signal into the top frame's URL hash, which Rust polls (the webview
-  // has no Tauri IPC on purpose, and document.title does not reach the native window title).
-  if (!location.hostname.includes('appsmith')) {
-    window.addEventListener('message', (e) => {
-      if (typeof e.data === 'string' && e.data.indexOf('TIMESH1T_FILL_DONE:') === 0 && window.top === window) {
-        try { location.hash = 'timesh1t_done_' + e.data.split(':')[1]; } catch (err) {}
-      }
-    });
-    return;
-  }
-  const ROWS = __ROWS__;
-  let fillBtn = null;
-
-  // Fresh rows arriving from a reused window (see __timesh1tSendRows above).
-  window.addEventListener('message', (e) => {
-    if (e.data && e.data.type === 'TIMESH1T_ROWS' && Array.isArray(e.data.rows)) {
-      ROWS.length = 0;
-      ROWS.push(...e.data.rows);
-      if (fillBtn) {
-        fillBtn.textContent = 'Fill ' + ROWS.length + ' entries';
-        fillBtn.disabled = false;
-      }
-    }
-  });
-
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  // 30s default: msync regularly takes >10s to render a widget after a query.
-  function waitFor(selector, timeoutMs = 30000) {
-    return new Promise((resolve, reject) => {
-      const t0 = Date.now();
-      const tick = () => {
-        const el = document.querySelector(selector);
-        if (el) return resolve(el);
-        if (Date.now() - t0 > timeoutMs) return reject(new Error('timeout waiting for ' + selector));
-        setTimeout(tick, 200);
-      };
-      tick();
-    });
-  }
-
-  // Inverse of waitFor — resolves once the element has left the DOM.
-  function waitGone(selector, timeoutMs = 60000) {
-    return new Promise((resolve, reject) => {
-      const t0 = Date.now();
-      const tick = () => {
-        if (!document.querySelector(selector)) return resolve();
-        if (Date.now() - t0 > timeoutMs) return reject(new Error('timeout waiting for ' + selector + ' to go away'));
-        setTimeout(tick, 200);
-      };
-      tick();
-    });
-  }
-
-  // Appsmith inputs are React-controlled: assigning .value directly does not register.
-  // Use the native setter, then fire an 'input' event so React sees the change.
-  function setNativeValue(el, value) {
-    const proto = el instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  // ===== SELECTORS — Appsmith widget names (t--widget-<name>), stable across builds =====
-  const SEL = {
-    createTimesheetBtn: '.t--widget-button32 button',                    // list page: "Create Timesheet"
-    projectTable: '.t--widget-table_create',                             // "Select a Project below"
-    projectSearch: '.t--widget-table_create input[type="search"]',
-    projectRow: '.t--widget-table_create .tbody .tr',
-    taskRow: '.t--widget-table_create_task .tbody .tr',                  // "Select a Task below"
-    dateInput: '.t--widget-datepicker1_start_date input',
-    startHour: '.t--widget-hour_start1copy',
-    startMinute: '.t--widget-minute_start1copy',
-    endHour: '.t--widget-hour_end1copy',
-    endMinute: '.t--widget-minute_end1copy',
-    // Appsmith select options render in a body-level portal, in a VIRTUALIZED list —
-    // only visible rows exist in the DOM, so setSelect filters before matching.
-    selectFilter: '.select-popover-wrapper input.bp3-input',
-    selectOption: '.select-popover-wrapper .menu-item-text',
-    memo: '.t--widget-memocopy textarea, .t--widget-memocopy input',
-    // "Project Type" radios: value Y = Project, N = Non Project. Matched by label text too —
-    // Y/N is a common option pair, so the value alone could hit another radio group.
-    projectType: 'input[type="radio"][name^="Blueprint3.RadioGroup"]',
-    // bottom-right "Create" — only match once enabled (it stays disabled until the form is valid)
-    createBtn: '.t--widget-button6copy button:not([disabled]):not(.bp3-disabled)',
-  };
-  // Start/end hour selects default to 09:00/18:00 already — left untouched.
-  // ======================================================================================
-
-  // DD-MM-YYYY — matches what the picker displays; tune here if it expects another format.
-  function formatDate(iso) {
-    const d = new Date(iso);
-    const p = (n) => String(n).padStart(2, '0');
-    return p(d.getDate()) + '-' + p(d.getMonth() + 1) + '-' + d.getFullYear();
-  }
-
-  // Open an Appsmith select widget and click the option with the given text. The option
-  // list is virtualized, so type into the popover's filter first to force the row to render.
-  // Options are query-backed and slow on a loaded msync — poll instead of one-shot waits.
-  async function setSelect(widgetSel, value) {
-    (await waitFor(widgetSel + ' .select-button')).click();
-    await waitFor(SEL.selectOption, 15000); // real options, not just the popover shell
-    const filter = document.querySelector(SEL.selectFilter);
-    if (filter) {
-      setNativeValue(filter, value);
-    }
-    let opt = null;
-    for (let i = 0; i < 20 && !opt; i++) {
-      opt = [...document.querySelectorAll(SEL.selectOption)]
-        .find((o) => o.textContent.trim() === value) || null;
-      if (!opt) await sleep(300);
-    }
-    if (!opt) throw new Error('option "' + value + '" not found for ' + widgetSel);
-    (opt.closest('a') || opt).click();
-    await sleep(300);
-  }
-
-  // Set the four hour/minute pickers from "HH:MM:SS" strings; null keeps the form defaults.
-  async function setTimes(row) {
-    if (row.startTime) {
-      await setSelect(SEL.startHour, row.startTime.slice(0, 2));
-      await setSelect(SEL.startMinute, row.startTime.slice(3, 5));
-    }
-    if (row.endTime) {
-      await setSelect(SEL.endHour, row.endTime.slice(0, 2));
-      await setSelect(SEL.endMinute, row.endTime.slice(3, 5));
-    }
-  }
-
-  // Non-project rows all share one project code; the task IS the project name.
-  const NON_PROJECT_NO = 'MFE260055';
-
-  // Project Type radio — Y = Project, N = Non Project. Set per row: a previous row may
-  // have left the other value selected.
-  async function setProjectType(row) {
-    const nonProject = row.projectNo === NON_PROJECT_NO;
-    const want = nonProject ? 'N' : 'Y';
-    const label = nonProject ? 'non project' : 'project';
-    await waitFor(SEL.projectType, 15000);
-    const radio = [...document.querySelectorAll(SEL.projectType)].find((r) =>
-      r.value === want && (r.closest('label')?.textContent || '').trim().toLowerCase() === label);
-    if (!radio) throw new Error('Project Type radio "' + label + '" not found');
-    if (radio.checked) return;
-    radio.click();
-    await sleep(STEP_WAIT); // project list re-queries on type change
-  }
-
-  // Non-project: the task must equal the project name exactly (fail loudly on a mismatch —
-  // filing to the wrong task is worse than stopping). Otherwise prefer 'IMP', then first row.
-  // Click the cell, not the row wrapper — Appsmith only registers selection on the cell.
-  // Clicking TOGGLES: a click on an already-selected row deselects it, so skip in that case
-  // (happens when the task list has a single, auto-selected row).
-  function clickTask(row) {
-    const rows = [...document.querySelectorAll(SEL.taskRow)];
-    let task;
-    if (row.projectNo === NON_PROJECT_NO) {
-      const want = (row.taskName || '').trim();
-      task = rows.find((r) => r.textContent.trim() === want)
-        || rows.find((r) => [...r.querySelectorAll('.td')].some((c) => c.textContent.trim() === want));
-      if (!task) throw new Error('task "' + want + '" not found in the Non Project task list');
-    } else {
-      task = rows.find((r) => r.textContent.includes('IMP'))
-        || rows.find((r) => r.textContent.includes('PRESALE'))
-        || rows[0];
-    }
-    if (!task) return;
-    if (task.className.includes('selected')) return; // already selected — clicking would disable it
-    (task.querySelector('.td') || task).click();
-  }
-
-  // The datepicker may still be disabled or get reset by a late re-render on a slow msync —
-  // set, then verify the value stuck; retry a few times before giving up.
-  async function setDate(row) {
-    const want = formatDate(row.date);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const dateInput = await waitFor(SEL.dateInput + ':not([disabled])');
-      setNativeValue(dateInput, want);
-      dateInput.dispatchEvent(new Event('blur', { bubbles: true }));
-      await sleep(600);
-      const now = document.querySelector(SEL.dateInput);
-      if (now && now.value === want) return;
-      await sleep(1000);
-    }
-    throw new Error('start date did not stick at "' + want + '"');
-  }
-
-  // msync loads slowly — settle time after steps that trigger backend queries.
-  const STEP_WAIT = 4000;
-
-  // `state.createClicked` is set right before Create is pressed so the caller never
-  // re-runs a row that may already have been filed (that would create a duplicate).
-  async function fillOne(row, state) {
-    // After a Create the app lands back on the list page — reopen the form. On a retry
-    // the form may still be open: every step below re-sets its own field, so just re-run.
-    // A failed setSelect can leave its popover open; the next setSelect click would then
-    // close it instead of opening. Blueprint 3 closes a click-interaction popover on a
-    // document-level `mousedown` outside the overlay, so fire one on body. (A synthetic
-    // Escape KeyboardEvent is a no-op: Blueprint checks `e.which === 27`, which is 0 on
-    // synthetic events, and listens via React onKeyDown inside the portal.)
-    // ponytail: one mousedown + fixed sleep, no close confirmation; if a popover still
-    // lingers, the retry fails loudly with option-not-found rather than filing wrong data.
-    if (document.querySelector('.select-popover-wrapper')) {
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      await sleep(300);
-    }
-    if (!document.querySelector(SEL.projectTable)) {
-      (await waitFor(SEL.createTimesheetBtn, 60000)).click();
-      await waitFor(SEL.projectTable, 60000);
-      await sleep(STEP_WAIT);
-    }
-    await setProjectType(row);
-    const search = await waitFor(SEL.projectSearch);
-    setNativeValue(search, row.projectNo);
-    await sleep(1000); // let the table filter
-    // Row clicks toggle (see clickTask) — on a retry it may already be selected; don't deselect.
-    const projectRow = await waitFor(SEL.projectRow, 15000);
-    if (!projectRow.className.includes('selected')) projectRow.click();
-    await sleep(STEP_WAIT); // task query runs after project selection
-    // Order (observed live): date, then times, then task LAST — earlier steps reset later ones.
-    await setDate(row);
-    await setTimes(row);
-    setNativeValue(await waitFor(SEL.memo), row.description);
-    await sleep(300);
-    await waitFor(SEL.taskRow, 20000);
-    clickTask(row);
-    await sleep(400);
-    // Create stays disabled if the task ended up deselected (toggle) — click it back on.
-    let create = null;
-    for (let attempt = 0; attempt < 3 && !create; attempt++) {
-      create = await waitFor(SEL.createBtn, 5000).catch(() => null);
-      if (!create) { clickTask(row); await sleep(400); }
-    }
-    if (!create) throw new Error('Create never enabled — task selection not registering');
-    state.createClicked = true;
-    create.click();
-    // Submitted only once the form is actually gone — a fixed sleep let row 2 start on the
-    // still-visible, disappearing form. If this times out the row is NOT counted as filled
-    // (conservative: we cannot tell whether msync accepted it) and the run stops.
-    await waitGone(SEL.projectTable, 60000);
-    await sleep(STEP_WAIT); // list page settle before the next row starts
-  }
-
-  function addButton() {
-    const btn = document.createElement('button');
-    fillBtn = btn;
-    btn.textContent = 'Fill ' + ROWS.length + ' entries';
-    Object.assign(btn.style, {
-      position: 'fixed', bottom: '20px', left: '20px', zIndex: 999999,
-      padding: '12px 18px', background: '#6419e6', color: '#fff', border: 'none',
-      borderRadius: '8px', fontSize: '14px', cursor: 'pointer',
-      boxShadow: '0 2px 8px rgba(0,0,0,.35)',
-    });
-    btn.onclick = async () => {
-      btn.disabled = true;
-      let filled = 0;
-      try {
-        for (let i = 0; i < ROWS.length; i++) {
-          const label = 'Filling ' + (i + 1) + '/' + ROWS.length;
-          const state = { createClicked: false };
-          btn.textContent = label + '…';
-          try {
-            await fillOne(ROWS[i], state);
-          } catch (e) {
-            // One retry per row — but never after Create was clicked (duplicate risk).
-            if (state.createClicked) throw e;
-            console.warn('[timesh1t filler] retrying row ' + (i + 1), e);
-            btn.textContent = label + ' (retry)…';
-            await fillOne(ROWS[i], state);
-          }
-          filled++;
-          await sleep(400);
-        }
-        btn.textContent = 'Done — ' + ROWS.length + ' filled';
-      } catch (e) {
-        btn.textContent = 'Failed after ' + filled + ': ' + e.message;
-        console.error('[timesh1t filler]', e);
-      }
-      // Signal T1meSh1t how many entries landed (URL-hash back-channel) — sent even on
-      // partial failure so only the filled rows get marked done and logged.
-      try { window.top.postMessage('TIMESH1T_FILL_DONE:' + filled, '*'); } catch (e) {}
-      // If this frame IS the top (direct Appsmith URL, no msync wrapper), set the hash here.
-      if (window.top === window) { try { location.hash = 'timesh1t_done_' + filled; } catch (e) {} }
-      btn.disabled = false;
-    };
-    document.body.appendChild(btn);
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', addButton);
-  } else {
-    addButton();
-  }
-})();
-"#;
+fn build_appsmith_fill_script(rows_json: &str) -> String {
+    format!(
+        "{MSYNC_APPSMITH_CORE}\n{}",
+        APPSMITH_FILL_SCRIPT.replace("__ROWS__", rows_json)
+    )
+}
 
 // ponytail: URL-hash polling is the IPC-free back-channel from the sandboxed webview.
 // The fill script sets the top frame's hash to #timesh1t_done_<n> where n = rows filled
@@ -1041,7 +728,7 @@ async fn open_appsmith_filler(app: tauri::AppHandle, url: String, rows_json: Str
         spawn_done_poll(app.clone());
         return Ok(());
     }
-    let script = APPSMITH_FILL_SCRIPT.replace("__ROWS__", &rows_json);
+    let script = build_appsmith_fill_script(&rows_json);
     tauri::WebviewWindowBuilder::new(
         &app,
         "appsmith",
@@ -1675,6 +1362,17 @@ mod tests {
             merge_usage(agent, line, &mut usage);
         }
         assert_eq!(usage, AgentUsage::default());
+    }
+
+    #[test]
+    fn build_appsmith_fill_script_embeds_core_and_rows_without_legacy_selectors() {
+        let rows = r#"[{"date":"2026-11-27"}]"#;
+        let script = build_appsmith_fill_script(rows);
+        assert!(script.contains("__timesh1tMsyncCore"));
+        assert!(script.contains(rows));
+        assert!(!script.contains("__ROWS__"));
+        assert!(!script.contains(concat!("t--widget-", "button6copy")));
+        assert!(!script.contains(concat!("t--widget-", "table_create")));
     }
 }
 

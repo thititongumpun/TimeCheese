@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/preact'
-import type { Project } from '../types'
+import type { Project, TimesheetWithProject } from '../types'
 
 const m = vi.hoisted(() => ({
   fetchTimesheets: vi.fn(),
@@ -12,10 +12,13 @@ const m = vi.hoisted(() => ({
   fetchDaySlots: vi.fn(),
   fetchActiveProjects: vi.fn(),
   fetchHolidays: vi.fn(),
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  unlisten: vi.fn(),
 }))
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue(undefined) }))
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: m.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: m.listen }))
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('../services/timesheets', () => ({
   fetchTimesheets: m.fetchTimesheets,
@@ -52,8 +55,13 @@ beforeEach(() => {
   m.fetchArchivedTimesheetsInRange.mockResolvedValue({ data: [], error: null })
   m.fetchDaySlots.mockResolvedValue({ data: [], error: null })
   m.createTimesheet.mockResolvedValue({ data: null, error: null })
+  m.updateTimesheets.mockResolvedValue({ data: null, error: null })
   m.fetchActiveProjects.mockResolvedValue({ data: [otherProject, holidayProject], error: null })
   m.fetchHolidays.mockResolvedValue({ data: [{ date: HOLIDAY_DATE, name: HOLIDAY_NAME }], error: null })
+  m.invoke.mockResolvedValue(undefined)
+  m.listen.mockResolvedValue(m.unlisten)
+  localStorage.clear()
+  ;(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
 })
 
 afterEach(() => {
@@ -178,5 +186,115 @@ describe('Home holiday banner', () => {
 
     expect(await screen.findByText(/No active project named "Holiday"/)).toBeTruthy()
     expect(m.createTimesheet).not.toHaveBeenCalled()
+  })
+})
+
+describe('Home Send to Msync', () => {
+  const rowNormal: TimesheetWithProject = {
+    id: 'ts-1',
+    user_id: 'u1',
+    date_memo: '2026-07-24T00:00:00Z',
+    description: 'Raw task',
+    ai_summary: 'Polished summary',
+    project_id: 'p-1',
+    inserted_at: '2026-07-24T10:00:00Z',
+    is_complete: false,
+    start_time: null,
+    end_time: null,
+    projects: { project_no: 'PRJ001', project_name: 'Website' },
+  }
+  const rowSecond: TimesheetWithProject = {
+    id: 'ts-2',
+    user_id: 'u1',
+    date_memo: '2026-07-23T09:00:00+07:00',
+    description: 'Afternoon work',
+    ai_summary: null,
+    project_id: 'p-1',
+    inserted_at: '2026-07-23T10:00:00Z',
+    is_complete: false,
+    start_time: '13:00:00',
+    end_time: '18:00:00',
+    projects: { project_no: 'PRJ001', project_name: 'Website' },
+  }
+  const rowHoliday: TimesheetWithProject = {
+    id: 'ts-hol',
+    user_id: 'u1',
+    date_memo: '2026-07-28T00:00:00Z',
+    description: HOLIDAY_NAME,
+    ai_summary: null,
+    project_id: 'p-holiday',
+    inserted_at: '2026-07-28T00:00:00Z',
+    is_complete: true,
+    start_time: '09:00:00',
+    end_time: '18:00:00',
+    projects: { project_no: 'HOL001', project_name: 'Holiday' },
+  }
+
+  it('skips holidays, normalizes rows and defaults null times before invoking open_appsmith_filler', async () => {
+    m.fetchTimesheets.mockResolvedValue({ data: [rowNormal, rowHoliday], error: null })
+
+    const { Home } = await import('./Home')
+    render(<Home />)
+
+    const selectAll = await screen.findByLabelText('Select all timesheets')
+    fireEvent.click(selectAll)
+    fireEvent.click(screen.getByRole('button', { name: /send to msync/i }))
+
+    await waitFor(() => expect(m.invoke).toHaveBeenCalledTimes(1))
+    const [cmd, args] = m.invoke.mock.calls[0]
+    expect(cmd).toBe('open_appsmith_filler')
+    expect(args.url).toBe('https://msync.mfec.co.th/timesheet')
+    expect(JSON.parse(args.rowsJson)).toEqual([
+      {
+        date: '2026-07-24',
+        projectNo: 'PRJ001',
+        taskName: 'Website',
+        description: 'Polished summary',
+        startTime: '09:00',
+        endTime: '18:00',
+        effort: 8,
+      },
+    ])
+    expect(await screen.findByText(/Msync opened with 1 entry — click "Send" inside Msync\. — 1 holiday entry skipped\./)).toBeTruthy()
+  })
+
+  it('registers appsmith-filled listener once across multiple sends, marks filled slice complete, logs, and unlistens on unmount', async () => {
+    m.fetchTimesheets.mockResolvedValue({ data: [rowNormal, rowSecond], error: null })
+
+    const { Home } = await import('./Home')
+    const { unmount } = render(<Home />)
+
+    await waitFor(() => expect(m.listen).toHaveBeenCalledTimes(1))
+    expect(m.listen).toHaveBeenCalledWith('appsmith-filled', expect.any(Function))
+    const onFilled = m.listen.mock.calls[0][1]
+
+    // First send: both rows selected, 1 reported filled.
+    fireEvent.click(await screen.findByLabelText('Select all timesheets'))
+    fireEvent.click(screen.getByRole('button', { name: /send to msync/i }))
+    await waitFor(() => expect(m.invoke).toHaveBeenCalledTimes(1))
+
+    await onFilled({ payload: 1 })
+    await waitFor(() => expect(m.updateTimesheets).toHaveBeenCalledWith(['ts-1'], { is_complete: true }))
+    const logAfterFirst = JSON.parse(localStorage.getItem('appsmith_fill_log') ?? '[]')
+    expect(logAfterFirst).toHaveLength(1)
+    expect(logAfterFirst[0]).toMatchObject({
+      filled: 1,
+      total: 2,
+      entries: [{ date: '2026-07-24', projectNo: 'PRJ001', description: 'Polished summary' }],
+    })
+
+    // Second send — must reuse the same single listener and prepend to fresh log.
+    fireEvent.click(await screen.findByLabelText('Select Afternoon work'))
+    fireEvent.click(screen.getByRole('button', { name: /send to msync/i }))
+    await waitFor(() => expect(m.invoke).toHaveBeenCalledTimes(2))
+
+    await onFilled({ payload: 1 })
+    await waitFor(() => expect(m.updateTimesheets).toHaveBeenCalledWith(['ts-2'], { is_complete: true }))
+    const logAfterSecond = JSON.parse(localStorage.getItem('appsmith_fill_log') ?? '[]')
+    expect(logAfterSecond).toHaveLength(2)
+    expect(m.listen).toHaveBeenCalledTimes(1)
+
+    unmount()
+    await waitFor(() => expect(m.unlisten).toHaveBeenCalledTimes(1))
   })
 })
