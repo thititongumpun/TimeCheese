@@ -3,6 +3,30 @@
 All notable changes to TimeCheese are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are git tags.
 
+## [4.26.0] - 2026-12-01
+
+### Changed
+
+- **Send to Msync (Timesheets) submits via direct Appsmith API.** Replaces the
+  DOM-clicking filler in the Msync webview with direct same-origin
+  `/api/v1/actions/execute` calls (`create_ts` bulk submit), adding pre-flight
+  checks for JWT expiry, 26th-day open cutoff period, strict task/period
+  matching, live overlap detection against existing Msync entries, and project
+  budget (`get_ts_check_effort`) before writing.
+- **Send to Msync (Park) submits via direct Appsmith API.** Replaces positional
+  dropdown clicking and the first-option fallback with direct `getUser`,
+  `Get_Actual_Time`, and `StampInsert1` calls inside the Msync Park webview,
+  failing loudly when a plate is not registered in Msync and guarding against
+  double-submits.
+
+### Fixed
+
+- **Home `appsmith-filled` listener no longer stacks across sends.** Registered
+  once on mount (matching Park) and reads fresh `appsmith_fill_log` state on
+  completion instead of closing over stale state.
+- **Restored `npm run timesheet` script** in `package.json` (lost during the
+  v4.25.0 rebase).
+
 ## [4.25.0] - 2026-11-18
 
 ### Added
