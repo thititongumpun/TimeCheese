@@ -20,4 +20,8 @@ describe('parseArgs', () => {
       cmd: 'add', flags: { date: '2026-01-02', start: '09:00' },
     }))
   it('rejects dangling flag', () => expect(() => parseArgs(['add', '--date'])).toThrow())
+  it('reads --dry-run and --prune without a value', () =>
+    expect(parseArgs(['sync', '--dry-run', '--from', '2026-11-26', '--prune'])).toEqual({
+      cmd: 'sync', flags: { 'dry-run': 'true', from: '2026-11-26', prune: 'true' },
+    }))
 })
