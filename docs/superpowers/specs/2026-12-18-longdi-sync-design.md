@@ -141,6 +141,13 @@ The planner found gaps in the rules above. The plan is built on these answers; w
 9. **401 and 403 both mean "sign in again"**, as in ลงดิ's own web app.
 10. **`longdi_entry_id` is optional on the TypeScript types**, because the column does not exist until the migration runs.
 
+## Amendments from review (2026-12-18)
+
+11. **A dry run must not be able to turn into a real run by a typing slip.** `sync` refuses any flag it does not know, a flag used as another flag's value (`--dryrun --prune`), and a run where npm kept a flag for itself (`npm run timesheet sync --dry-run` without `--`).
+12. **The ลงดิ list follows the response's `totalPages`**, and a 2xx reply without a token is refused, so a truncated list or a proxy page cannot make `--prune` delete copies or wipe the saved token.
+13. **The counts leave out actions that failed.**
+14. **Open for the owner:** rule 2 (re-link) lets a hand-typed row that has the same date, start, end and text as an Entry become a copy, which the anti-goal "never overwrite a hand-typed row" reads against. It is kept, documented in the README, and visible in a dry run as `re-link`.
+
 ## Left to the builder
 
 - File and function names, the exact output wording, and how the range default is computed.
