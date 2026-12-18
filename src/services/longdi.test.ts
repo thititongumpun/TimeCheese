@@ -38,11 +38,20 @@ it('listEntries filters by the signed-in user and the range, sorted', async () =
 })
 it('listEntries reads every page', async () => {
   const item = (i: number) => ({ id: `e${i}`, user: 'u1' })
-  f.mockResolvedValueOnce(ok({ items: Array.from({ length: 500 }, (_, i) => item(i)) })).mockResolvedValueOnce(ok({ items: [item(500)] }))
+  f.mockResolvedValueOnce(ok({ items: Array.from({ length: 500 }, (_, i) => item(i)), totalPages: 2 })).mockResolvedValueOnce(ok({ items: [item(500)], totalPages: 2 }))
   expect(await listEntries(U, 't1', 'u1', '2026-12-01', '2026-12-31')).toHaveLength(501)
   expect(new URL(f.mock.calls[1][0]).searchParams.get('page')).toBe('2')
 })
 it("listEntries drops another user's Entry", async () => {
   f.mockResolvedValue(ok({ items: [{ id: 'e1', user: 'u1' }, { id: 'e2', user: 'u2' }] }))
   expect((await listEntries(U, 't1', 'u1', '2026-12-01', '2026-12-31')).map((e) => e.id)).toEqual(['e1'])
+})
+it('listEntries follows totalPages even when a page is short', async () => {
+  f.mockResolvedValueOnce(ok({ items: [{ id: 'e1', user: 'u1' }], totalPages: 2 })).mockResolvedValueOnce(ok({ items: [{ id: 'e2', user: 'u1' }], totalPages: 2 }))
+  expect((await listEntries(U, 't1', 'u1', '2026-12-01', '2026-12-31')).map((e) => e.id)).toEqual(['e1', 'e2'])
+})
+it('authRefresh refuses a 200 without a token', async () => { f.mockResolvedValue(ok({})); await expect(authRefresh(U, 't1')).rejects.toThrow('ลงดิ returned no token') })
+it('falls back to the status text when the body has no message', async () => {
+  f.mockResolvedValue({ ok: false, status: 502, statusText: 'Bad Gateway', json: async () => ({}) })
+  await expect(authRefresh(U, 't1')).rejects.toThrow('ลงดิ 502: Bad Gateway')
 })
