@@ -51,6 +51,7 @@ describe('longdi-sync service', () => {
 
     expect(mockFrom).toHaveBeenCalledWith('timesheets')
     expect(mockFrom).toHaveBeenCalledWith('archived_timesheets')
+    expect(chain.eq).toHaveBeenCalledWith('user_id', 'u1')
     expect(chain.gte).toHaveBeenCalledWith('date_memo', '2026-12-01')
     expect(chain.lt).toHaveBeenCalledWith('date_memo', '2027-01-01')
     expect(chain.in).toHaveBeenCalledWith('longdi_entry_id', ['e1'])

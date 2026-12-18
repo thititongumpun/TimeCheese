@@ -48,6 +48,7 @@ export async function applySync(actions: SyncAction[], opts: { prune: boolean })
     return projectIds.get(key)!
   }
 
+  const userId = actions.some((a) => a.kind === 'insert') ? await getAuthenticatedUserId() : undefined
   const results: (string | null)[] = []
   for (const a of actions) {
     try {
@@ -61,7 +62,7 @@ export async function applySync(actions: SyncAction[], opts: { prune: boolean })
   async function applyOne(a: SyncAction): Promise<string | null> {
     if (a.kind === 'insert') {
       const values = { ...a.values, ...(a.newProject && { project_id: await projectId(a.newProject) }) }
-      const { error } = await supabase.from('timesheets').insert({ ...values, ai_summary: null, user_id: await getAuthenticatedUserId() }).select('id')
+      const { error } = await supabase.from('timesheets').insert({ ...values, ai_summary: null, user_id: userId }).select('id')
       return error ? error.message : null
     }
     if (a.kind === 'update') {
