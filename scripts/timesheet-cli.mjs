@@ -133,7 +133,7 @@ try {
         if (results[i] !== null) failed++
         if (l) console.log(results[i] === null ? l : `${l} FAILED: ${results[i]}`)
       })
-      console.log(countLine(actions, prune))
+      console.log(countLine(actions.filter((_, i) => results[i] === null), prune))
       if (failed) fail(`${failed} failed`)
     }
   } else {
