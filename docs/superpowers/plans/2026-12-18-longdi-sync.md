@@ -603,4 +603,18 @@ No task does any of these.
 
 ## Probe results
 
-(Task 1 fills this in.)
+Probed 2026-12-18 on the local stack (`http://localhost:8080`). Every row of the expected-shapes table matches.
+
+| Call | Status | Body keys / notes |
+|---|---|---|
+| `POST /api/collections/users/request-otp` (May, Ton) | 200 | `otpId` |
+| `POST /api/collections/users/auth-with-otp` | 200 | `record`, `token`; `record.id` present |
+| `POST /api/collections/users/auth-refresh`, `Authorization: <token>` (no `Bearer`) | 200 | `record`, `token`; `record.id` = May's id |
+| same, `Authorization: x` | 401 | `status`, `message`, `data` |
+| `GET .../entries/records?filter=user = "<may>" && date >= "2026-10-01" && date <= "2026-10-31"&sort=date,start&perPage=1&page=1&fields=...` | 200 | top: `items`, `page`, `perPage`, `totalItems`, `totalPages`; item keys exactly `annotation, date, detail, end, id, start, status, task_code, task_name, user` (the 10 asked for); `date` `2026-10-05`, `start`/`end` `09:00`/`10:00`, `status` `draft` |
+| same, `page=2` | 200 | `items: []` |
+| same without the `user = ...` clause, pages 1 and 2 | 200 | page 1 is May's 09:00 Entry, page 2 is Ton's 10:00 Entry: a Lead's list includes a teammate's rows, so the `user` filter is required |
+
+Notes for Task 5:
+- Creating an Entry needs `detail` of at least 10 characters (400 otherwise); seeding used the smoke script's `- weekly   sync with team` and rule `Internal / Weekly meeting`. This does not affect reads.
+- Seeded Entries 2026-10-05, May 09:00-10:00 and Ton 10:00-11:00, both deleted (204 each); a list by id as both users then returned 0 items.
