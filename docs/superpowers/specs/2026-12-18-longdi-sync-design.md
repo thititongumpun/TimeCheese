@@ -126,6 +126,21 @@ Copies are not checked against each other; ลงดิ already refuses overlapp
 3. **Install an app release that has the Send guard before the first real sync.** Until then the installed app can still send a copied, not yet keyed row to MSYNC.
 4. Run `sync --dry-run`, read it, then `sync`.
 
+## Amendments from planning (2026-12-18)
+
+The planner found gaps in the rules above. The plan is built on these answers; where they differ from the text above, these win. None has been confirmed by the owner yet.
+
+1. **Rule 1 also checks before it writes.** A linked copy whose Entry moved outside 09:00–18:00, onto a hand-typed row, or lost its text is skipped with the reason and kept as it is. Both tables have a 09:00–18:00 CHECK, so a blind update would fail on every run.
+2. **Linked rows are found by `longdi_entry_id`, not by date range**, so an Entry moved to another date updates its copy instead of being inserted twice.
+3. **`ai_summary`** is null on insert and whenever the sync rewrites the text. A re-linked row whose text is unchanged keeps its summary.
+4. **An Entry with blank Project Code and Task name** is copied with no project. No blank project row is created.
+5. **"Gone" cannot tell a deleted Entry from one moved to a date outside the range.** Accepted and documented: `--prune` may delete such a copy, and a later sync covering the new date copies it again.
+6. **`--prune` in `archived_timesheets`** may be blocked: the repo has no DELETE policy for that table. A blocked delete is reported per row and the run exits non-zero. The optional policy is an owner step.
+7. **The ลงดิ calls live in `src/services/longdi.ts`**, not in the `.mjs`, so paging and the `user` filter have tests.
+8. **`longdi-login` refuses a plain `http://` URL** except on localhost, so the token never travels unencrypted.
+9. **401 and 403 both mean "sign in again"**, as in ลงดิ's own web app.
+10. **`longdi_entry_id` is optional on the TypeScript types**, because the column does not exist until the migration runs.
+
 ## Left to the builder
 
 - File and function names, the exact output wording, and how the range default is computed.
