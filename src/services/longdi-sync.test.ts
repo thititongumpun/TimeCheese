@@ -10,9 +10,9 @@ vi.mock('../lib/supabase', () => ({ supabase: { from: mockFrom } }))
 vi.mock('./auth-user', () => ({ getAuthenticatedUserId: vi.fn().mockResolvedValue('u1') }))
 vi.mock('./projects', () => ({ createProject: mockCreateProject }))
 vi.mock('./cloudflare-ai', () => ({
-  generateSummary: aiSpies.a,
+  summarizeDescription: aiSpies.a,
   embedText: aiSpies.b,
-  callWorker: aiSpies.c,
+  summarizeMonth: aiSpies.c,
 }))
 
 import { fetchSyncRows, applySync } from './longdi-sync'
