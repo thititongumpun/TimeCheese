@@ -71,7 +71,7 @@ export async function fetchDaySlots(date: string, excludeId?: string, table: 'ti
 }
 
 // Exclusive upper bound for an inclusive 'YYYY-MM-DD' end date — covers the whole `to` day.
-function nextDay(to: string) {
+export function nextDay(to: string) {
   const [y, m, d] = to.split('-').map(Number)
   const end = new Date(y, m - 1, d + 1)
   return `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}-${String(end.getDate()).padStart(2, '0')}`
