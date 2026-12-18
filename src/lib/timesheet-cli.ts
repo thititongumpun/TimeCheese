@@ -16,11 +16,18 @@ export function parseArgs(argv: string[]): { cmd: string; flags: Record<string, 
       continue
     }
     const v = rest[i + 1]
-    if (!k.startsWith('--') || v === undefined) throw new Error(`Bad argument: ${k}`)
+    if (!k.startsWith('--') || v === undefined || v.startsWith('--')) throw new Error(`Bad argument: ${k}`)
     flags[k.slice(2)] = v
     i += 2
   }
   return { cmd, flags }
+}
+
+// Throws unless every flag is one sync knows and npm has not kept one for itself.
+export function checkSyncFlags(flags: Record<string, string>, env: Record<string, string | undefined>): void {
+  for (const k of Object.keys(flags)) if (!['from', 'to', 'dry-run', 'prune'].includes(k)) throw new Error(`Unknown flag for sync: --${k}`)
+  if (['npm_config_dry_run', 'npm_config_prune', 'npm_config_from', 'npm_config_to'].some((k) => env[k]))
+    throw new Error('npm kept a flag for itself. Put flags after "--": npm run timesheet -- sync --dry-run')
 }
 
 // Exact project_no (case-insensitive) wins; else substring of no/name. Throws listing candidates.

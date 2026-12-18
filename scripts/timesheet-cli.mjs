@@ -36,7 +36,7 @@ function writeSecret(path, obj) {
 const save = (session) => writeSecret(file, { access_token: session.access_token, refresh_token: session.refresh_token })
 
 try {
-  const { parseArgs, resolveProject } = await load('/src/lib/timesheet-cli.ts')
+  const { parseArgs, resolveProject, checkSyncFlags } = await load('/src/lib/timesheet-cli.ts')
   const { supabase } = await load('/src/lib/supabase.ts')
   const { cmd, flags } = parseArgs(process.argv.slice(2))
 
@@ -101,6 +101,7 @@ try {
     writeSecret(longdiFile, { url, token, userId })
     console.log(`Signed in to ลงดิ as ${email}`)
   } else if (cmd === 'sync') {
+    checkSyncFlags(flags, process.env)
     if (!existsSync(longdiFile)) throw new Error('Not signed in to ลงดิ. Run: npm run timesheet -- longdi-login')
     const { url, token: old, userId } = JSON.parse(readFileSync(longdiFile, 'utf8'))
     const { planSync, resolveRange, describeAction, countLine } = await load('/src/lib/longdi-sync.ts')
