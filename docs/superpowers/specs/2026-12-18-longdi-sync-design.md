@@ -1,6 +1,8 @@
 # ลงดิ → TimeCheese sync (personal backup)
 
-Status: draft, waiting for approval. Size: medium (one new module, one migration, a small guard in Home).
+**auto-approved: no reply in 15 min** (2026-12-18 17:36). The owner picked the approach; the doc itself was not read back. A late reply overrides it.
+
+Size: medium (one new module, one migration, a small guard in Home).
 
 ## Why
 
