@@ -40,12 +40,15 @@ The owner picked B on 2026-12-18.
 
 ```
 npm run timesheet -- longdi-login                     # asks ลงดิ URL, email, OTP code
+npm run timesheet -- sync --dry-run                   # print what would happen, write nothing
 npm run timesheet -- sync                             # 35 days back to 7 days ahead
 npm run timesheet -- sync --from 2026-11-26 --to 2026-12-25
 npm run timesheet -- sync --prune                     # also delete copies whose Entry is gone
 ```
 
-`sync` prints one line per row it inserted, updated, skipped (with the reason) or found gone, then the counts. It exits non-zero only on a real failure (not signed in, network, database), not on skips.
+`sync` prints one line per row it inserted, updated, re-linked, skipped (with the reason) or found gone, then the counts. It exits non-zero only on a real failure (not signed in, network, database), not on skips.
+
+The first run will mostly skip days that already have hand-typed rows. That is expected: those days are already in TimeCheese.
 
 ## Design
 
@@ -66,7 +69,7 @@ New migration, run by hand in the Supabase SQL editor like the others:
 - `timesheets.longdi_entry_id text` (nullable) and the same column on `archived_timesheets`.
 - A unique index on `(user_id, longdi_entry_id)` where the id is not null, on both tables.
 
-`projects` is not changed. It is shared by every TimeCheese user.
+`TimesheetInput` and the `Timesheet` type gain the field. `projects` is not changed; it is shared by every TimeCheese user.
 
 ### How an Entry maps to a row
 
@@ -75,28 +78,35 @@ New migration, run by hand in the Supabase SQL editor like the others:
 | `longdi_entry_id` | `id` |
 | `date_memo` | `date` |
 | `start_time`, `end_time` | `start`, `end` |
-| `description` | `annotation`, or `detail` when `annotation` is empty |
+| `description` | `annotation`, or `detail` when `annotation` is empty (ลงดิ renders `annotation` on save; it is empty only for a draft that has neither a Rule nor its own Tag line) |
 | `is_complete` | `status == "keyed"` |
-| `ai_summary` | always null: the Worker is never called for a copied row, on insert or update |
-| `project_id` | the `projects` row with `project_no == task_code` and `project_name == task_name`, exact match, active or not. None: create it with `is_active = false`, so it shows on the row but not in anyone's project picker. Several: the oldest. |
+| `ai_summary` | always null for a copy |
+| `project_id` | the `projects` row with `project_no == task_code` and `project_name == task_name`, exact match, active or not. None: create it with `is_active = false`. Several: the oldest. |
+
+A project row the sync creates stays out of the project pickers (they list active rows only) but every user sees it on the Projects page.
+
+**Comparing.** Supabase returns `start_time` as `HH:MM:SS` and `date_memo` as a timestamp string; ลงดิ gives `HH:MM` and `YYYY-MM-DD`. Compare times by their first 5 characters and dates by their first 10. Test fixtures for existing rows must use the database's shapes, or a second run would report updates that are not real.
+
+**No Worker.** The sync writes to the tables directly. It must not go through `createTimesheet`'s summarize path, `updateTimesheet` or `updateArchivedTimesheet`: all three call the Cloudflare Worker when the text changes. When the sync changes the text of an archived row it sets that row's `embedding` to null, so "Index archive" rebuilds it later.
 
 ### Rules for each Entry
 
-1. A row with this `longdi_entry_id` exists in `timesheets` or `archived_timesheets`: update it there if a mapped field differs, otherwise leave it.
-2. No such row, and the Entry has no text, falls outside 09:00–18:00, or overlaps a row on that date that has no `longdi_entry_id` (in either table): skip it and report why. Hand-typed rows always win.
-3. Otherwise insert into `timesheets`.
+1. **Linked.** A row with this `longdi_entry_id` exists in `timesheets` or `archived_timesheets`: update it there if a mapped field differs, otherwise leave it. A copy belongs to the sync: an edit the owner made to it in the app is overwritten.
+2. **Re-link.** No linked row, but a row without a `longdi_entry_id` has the same date, start, end and text: treat it as the copy, set its `longdi_entry_id`, then apply rule 1. This repairs a copy whose link was lost when it was archived (see "Needs the owner").
+3. **Skip.** Otherwise, if the Entry has no text, falls outside 09:00–18:00, or overlaps a row on that date that has no `longdi_entry_id` (in either table): skip it and report why. Hand-typed rows always win.
+4. **Insert** into `timesheets`.
 
-Copied rows are not checked against each other; ลงดิ already refuses overlapping Entries.
+Copies are not checked against each other; ลงดิ already refuses overlapping Entries.
 
-Copies in the range whose Entry no longer exists in ลงดิ are reported as gone and kept. `--prune` deletes them. `--prune` refuses to run when ลงดิ returned no Entries at all for the range.
+**Gone.** Copies in the range whose Entry no longer exists in ลงดิ are reported and kept. `--prune` deletes them, in either table, and checks the delete returned the row (the `.select()` check `deleteProject` uses), because RLS can block a delete without an error. `--prune` refuses to run when ลงดิ returned no Entries at all for the range.
 
 ### Desktop app
 
-"Send to Appsmith" drops rows that have a `longdi_entry_id`, the same way it drops Holiday rows, and says how many it dropped. This reaches users only with the next app release.
+"Send to Appsmith" drops rows that have a `longdi_entry_id`, the same way it drops Holiday rows, and says how many it dropped.
 
 ### Code shape
 
-- A pure function decides the actions from (ลงดิ Entries, linked rows, unlinked rows, projects). It has the unit tests.
+- A pure function decides the actions from (ลงดิ Entries, linked rows, unlinked rows, projects). It has the unit tests, and `--dry-run` prints its result.
 - Thin service functions do the Supabase reads and writes; the two new CLI commands in `scripts/timesheet-cli.mjs` do the ลงดิ calls and the printing.
 - Tests first, per the repo's Vitest setup. The Home guard gets a test in `Home.test.tsx`.
 - README and CLAUDE.md get the new commands and the new column.
@@ -104,13 +114,15 @@ Copies in the range whose Entry no longer exists in ลงดิ are reported as
 ## Constraints
 
 - Only the owner's own Entries leave ลงดิ, into the owner's own rows (RLS `auth.uid() = user_id`).
-- Verify the ลงดิ calls against a local ลงดิ stack (Mailpit shows the OTP), not production. The first production run is the owner's.
+- Verify the ลงดิ calls against a local ลงดิ stack (Mailpit shows the OTP), not production. The first production run is the owner's, starting with `--dry-run`.
 - The ลงดิ URL is typed at login and stored in the token file. It is not written into this repo.
 
-## Open, needs the owner
+## Needs the owner, in this order
 
-- **The Sunday archive job is not in this repo.** If it does not copy `longdi_entry_id` into `archived_timesheets`, an archived copy loses its link and the next sync inserts it again. The job's SQL must be checked and, if it lists columns, extended. Until then, do not sync a range that reaches before the last Sunday.
-- The migration is run by the owner. The sync fails with a clear message until the column exists.
+1. **Run the migration** in the Supabase SQL editor. The sync fails with a clear message until the column exists.
+2. **Extend the Sunday archive job** so it copies `longdi_entry_id` into `archived_timesheets`. The job is not in this repo; the July archive migration's comment suggests it lists its columns, so it will drop the link as it stands. If it does, rule 2 re-links an archived copy on the next sync, but only while its text is unchanged; a copy whose Entry changed after archiving is then skipped as an overlap and reported.
+3. **Install an app release that has the Send guard before the first real sync.** Until then the installed app can still send a copied, not yet keyed row to MSYNC.
+4. Run `sync --dry-run`, read it, then `sync`.
 
 ## Left to the builder
 
