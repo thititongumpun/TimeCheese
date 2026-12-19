@@ -3,6 +3,22 @@
 All notable changes to TimeCheese are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are git tags.
 
+## [4.27.0] - 2026-12-19
+
+### Added
+
+- **ลงดิ sync (CLI).** `npm run timesheet -- longdi-login` signs in to ลงดิ once
+  by email OTP, and `npm run timesheet -- sync` copies your ลงดิ Entries one way
+  into TimeCheese (`--from`/`--to`, `--dry-run`, `--prune`). Hand-typed rows
+  always win; a copy follows its Entry on the next sync. See the README.
+- **`longdi_entry_id` column** on `timesheets` and `archived_timesheets`
+  (migration `20261218_longdi_entry_id.sql`), set only on rows the sync copied.
+
+### Changed
+
+- **Send to Msync skips rows copied from ลงดิ.** ลงดิ keys those itself, so
+  sending them from here would key them twice.
+
 ## [4.26.0] - 2026-12-01
 
 ### Changed
