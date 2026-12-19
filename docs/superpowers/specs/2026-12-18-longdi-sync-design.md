@@ -146,7 +146,7 @@ The planner found gaps in the rules above. The plan is built on these answers; w
 11. **A dry run must not be able to turn into a real run by a typing slip.** `sync` refuses any flag it does not know, a flag used as another flag's value (`--dryrun --prune`), and a run where npm kept a flag for itself (`npm run timesheet sync --dry-run` without `--`).
 12. **The ลงดิ list follows the response's `totalPages`**, and a 2xx reply without a token is refused, so a truncated list or a proxy page cannot make `--prune` delete copies or wipe the saved token.
 13. **The counts leave out actions that failed.**
-14. **Open for the owner:** rule 2 (re-link) lets a hand-typed row that has the same date, start, end and text as an Entry become a copy, which the anti-goal "never overwrite a hand-typed row" reads against. It is kept, documented in the README, and visible in a dry run as `re-link`.
+14. **Kept by the owner (2026-12-19):** rule 2 (re-link) lets a hand-typed row that has the same date, start, end and text as an Entry become a copy, which the anti-goal "never overwrite a hand-typed row" reads against. It is kept, documented in the README, and visible in a dry run as `re-link`.
 
 ## Left to the builder
 
