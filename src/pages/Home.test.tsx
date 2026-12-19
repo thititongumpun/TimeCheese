@@ -229,6 +229,7 @@ describe('Home Send to Msync', () => {
     end_time: '18:00:00',
     projects: { project_no: 'HOL001', project_name: 'Holiday' },
   }
+  const rowCopy: TimesheetWithProject = { ...rowSecond, id: 'ts-copy', description: 'Copied work', longdi_entry_id: 'e1' }
 
   it('skips holidays, normalizes rows and defaults null times before invoking open_appsmith_filler', async () => {
     m.fetchTimesheets.mockResolvedValue({ data: [rowNormal, rowHoliday], error: null })
@@ -256,6 +257,28 @@ describe('Home Send to Msync', () => {
       },
     ])
     expect(await screen.findByText(/Msync opened with 1 entry — click "Send" inside Msync\. — 1 holiday entry skipped\./)).toBeTruthy()
+  })
+
+  it('drops rows copied from ลงดิ and says how many', async () => {
+    m.fetchTimesheets.mockResolvedValue({ data: [rowNormal, rowCopy], error: null })
+    const { Home } = await import('./Home')
+    render(<Home />)
+    fireEvent.click(await screen.findByLabelText('Select all timesheets'))
+    fireEvent.click(screen.getByRole('button', { name: /send to msync/i }))
+    await waitFor(() => expect(m.invoke).toHaveBeenCalledTimes(1))
+    const rows = JSON.parse(m.invoke.mock.calls[0][1].rowsJson)
+    expect(rows.map((r: { description: string }) => r.description)).toEqual(['Polished summary'])
+    expect(await screen.findByText(/Msync opened with 1 entry — click "Send" inside Msync\. — 1 ลงดิ copy skipped\./)).toBeTruthy()
+  })
+
+  it('sends nothing when only ลงดิ copies are selected', async () => {
+    m.fetchTimesheets.mockResolvedValue({ data: [rowCopy], error: null })
+    const { Home } = await import('./Home')
+    render(<Home />)
+    fireEvent.click(await screen.findByLabelText('Select all timesheets'))
+    fireEvent.click(screen.getByRole('button', { name: /send to msync/i }))
+    expect(await screen.findByText('Nothing to send — entries copied from ลงดิ are keyed by ลงดิ.')).toBeTruthy()
+    expect(m.invoke).not.toHaveBeenCalled()
   })
 
   it('registers appsmith-filled listener once across multiple sends, marks filled slice complete, logs, and unlistens on unmount', async () => {

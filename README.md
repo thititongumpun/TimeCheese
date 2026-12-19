@@ -47,7 +47,7 @@ npm run test:run     # Vitest (single run, CI)
 Two tables, both with RLS (`auth.uid() = user_id`):
 
 - **`projects`** — `id`, `user_id`, `project_no`, `project_name`, `is_active`, `inserted_at`
-- **`timesheets`** — `id`, `user_id`, `date_memo`, `description`, `project_id` (FK → projects), `is_complete`, `inserted_at`, `start_time`/`end_time` (nullable — null on pre-v4.1.0 rows), `ai_summary` (populated externally by the Worker, never written by the app)
+- **`timesheets`** — `id`, `user_id`, `date_memo`, `description`, `project_id` (FK → projects), `is_complete`, `inserted_at`, `start_time`/`end_time` (nullable — null on pre-v4.1.0 rows), `ai_summary` (populated externally by the Worker, never written by the app), `longdi_entry_id` (nullable; set on a row copied from ลงดิ)
 
 Holiday dates are served as `holidays.json` from a public Cloudflare R2 bucket (not the database).
 
@@ -82,6 +82,45 @@ claude mcp list   # atlassian should show "Connected"
 
 The Jira tab detects whether the CLI and MCP are present and shows setup steps until ready.
 Without this setup, the timesheet still marks done — only the Jira step is skipped.
+
+## ลงดิ sync (CLI)
+
+Copies your own ลงดิ Entries into TimeCheese as a personal backup. It runs one way only.
+
+```bash
+npm run timesheet -- longdi-login                     # asks ลงดิ URL, email, OTP code
+npm run timesheet -- sync --dry-run                   # print what would happen, write nothing
+npm run timesheet -- sync                             # 35 days back to 7 days ahead
+npm run timesheet -- sync --from 2026-11-26 --to 2026-12-25
+npm run timesheet -- sync --prune                     # also delete copies whose Entry is gone
+```
+
+- Flags go after `--` (`npm run timesheet -- sync --dry-run`). Without it npm keeps the flag and the command refuses to run.
+- A second run changes nothing unless ลงดิ changed.
+- A day's hand-typed rows always win. An Entry that overlaps one is skipped and reported. An Entry is also skipped when it has no text, falls outside 09:00–18:00, or the day's 8 hours are already used by hand-typed rows.
+- `re-link`: a hand-typed row with the same date, start, end and text as an Entry is taken as that Entry's copy. From then on it belongs to the sync: its project and done flag follow ลงดิ, and `--prune` can delete it once the Entry is gone. The dry run lists these as `re-link` before anything is written.
+- A copy belongs to the sync. An edit made to a copy in the app is overwritten.
+- `gone` means ลงดิ returned no Entry with that id for the range. The Entry was deleted, or moved to a date outside the range. Copies are kept unless you pass `--prune`.
+- `--prune` refuses to run when ลงดิ returned no Entries for the range. A delete the database blocks is reported for that row and the run exits non-zero; The live database lets an owner delete archived rows; that policy is not in this repo's migrations.
+- A project row the sync creates is inactive: it stays out of the project pickers, but every user sees it on the Projects page.
+- The counts leave out actions that failed.
+- "Send to Msync" never sends a copied row.
+
+First use, in order:
+
+1. Run `supabase/migrations/20261218_longdi_entry_id.sql` (applied to the live database on 2026-12-19).
+2. Extend the Sunday archive job to carry `longdi_entry_id`. Do this before the first real sync; otherwise an archived copy whose Entry later moves to another time is copied a second time. The job runs outside this repo and the database; its statement, with the column added:
+
+   ```sql
+   with moved as (
+     delete from timesheets where is_complete = true
+     returning id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id
+   )
+   insert into archived_timesheets (id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id)
+   select id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id from moved;
+   ```
+3. Install an app release with the Send guard.
+4. Run `sync --dry-run`, then `sync`.
 
 ## Releases
 

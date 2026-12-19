@@ -458,12 +458,17 @@ export function Home() {
     // Same order as ROWS in the fill script, so "first n filled" maps back to these.
     // Holiday rows are dropped — Msync fills holidays itself, sending them would double-book.
     const selected = timesheets.filter((t) => selectedIds.has(t.id))
-    const sent = selected.filter((t) => !isHolidayRow(t))
+    // ลงดิ already keys these; a second send is a duplicate in MSYNC.
+    const notCopies = selected.filter((t) => !t.longdi_entry_id)
+    const copies = selected.length - notCopies.length
+    const sent = notCopies.filter((t) => !isHolidayRow(t))
     if (sent.length === 0) {
-      setError('Only Holiday entries selected — Msync fills those automatically.')
+      setError(copies > 0
+        ? 'Nothing to send — entries copied from ลงดิ are keyed by ลงดิ.'
+        : 'Only Holiday entries selected — Msync fills those automatically.')
       return
     }
-    const skipped = selected.length - sent.length
+    const skipped = notCopies.length - sent.length
     const rows = sent.map((t) => {
       const startTime = (t.start_time ?? DAY_START).slice(0, 5)
       const endTime = (t.end_time ?? DAY_END).slice(0, 5)
@@ -483,7 +488,7 @@ export function Home() {
     pendingSentRef.current = sent
     try {
       await invoke('open_appsmith_filler', { url: APPSMITH_URL, rowsJson: JSON.stringify(rows) })
-      setActionMessage(`Msync opened with ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} — click "Send" inside Msync.${skipped ? ` — ${skipped} holiday entr${skipped === 1 ? 'y' : 'ies'} skipped.` : ''}`)
+      setActionMessage(`Msync opened with ${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} — click "Send" inside Msync.${skipped ? ` — ${skipped} holiday entr${skipped === 1 ? 'y' : 'ies'} skipped.` : ''}${copies ? ` — ${copies} ลงดิ cop${copies === 1 ? 'y' : 'ies'} skipped.` : ''}`)
     } catch (err) {
       pendingSentRef.current = []
       setError(err instanceof Error ? err.message : String(err))

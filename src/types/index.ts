@@ -22,6 +22,7 @@ export interface Timesheet {
   ai_summary: string | null
   start_time: string | null // "HH:MM:SS"
   end_time: string | null
+  longdi_entry_id?: string | null // set on a row copied from ลงดิ
 }
 
 export interface TimesheetWithProject extends Timesheet {
@@ -48,6 +49,7 @@ export type TimesheetInput = {
   is_complete: boolean
   start_time: string | null
   end_time: string | null
+  longdi_entry_id?: string | null // set on a row copied from ลงดิ
 }
 
 export type Vehicle = {
