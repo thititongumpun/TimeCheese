@@ -109,7 +109,16 @@ npm run timesheet -- sync --prune                     # also delete copies whose
 First use, in order:
 
 1. Run `supabase/migrations/20261218_longdi_entry_id.sql`.
-2. Extend the Sunday archive job to carry `longdi_entry_id`. Do this before the first real sync; otherwise an archived copy whose Entry later moves to another time is copied a second time.
+2. Extend the Sunday archive job to carry `longdi_entry_id`. Do this before the first real sync; otherwise an archived copy whose Entry later moves to another time is copied a second time. The job runs outside this repo and the database; its statement, with the column added:
+
+   ```sql
+   with moved as (
+     delete from timesheets where is_complete = true
+     returning id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id
+   )
+   insert into archived_timesheets (id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id)
+   select id, user_id, date_memo, description, project_id, inserted_at, is_complete, ai_summary, start_time, end_time, longdi_entry_id from moved;
+   ```
 3. Install an app release with the Send guard.
 4. Run `sync --dry-run`, then `sync`.
 
