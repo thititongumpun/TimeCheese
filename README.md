@@ -101,14 +101,14 @@ npm run timesheet -- sync --prune                     # also delete copies whose
 - `re-link`: a hand-typed row with the same date, start, end and text as an Entry is taken as that Entry's copy. From then on it belongs to the sync: its project and done flag follow ลงดิ, and `--prune` can delete it once the Entry is gone. The dry run lists these as `re-link` before anything is written.
 - A copy belongs to the sync. An edit made to a copy in the app is overwritten.
 - `gone` means ลงดิ returned no Entry with that id for the range. The Entry was deleted, or moved to a date outside the range. Copies are kept unless you pass `--prune`.
-- `--prune` refuses to run when ลงดิ returned no Entries for the range. A delete the database blocks is reported for that row and the run exits non-zero; `archived_timesheets` has no delete policy in this repo.
+- `--prune` refuses to run when ลงดิ returned no Entries for the range. A delete the database blocks is reported for that row and the run exits non-zero; The live database lets an owner delete archived rows; that policy is not in this repo's migrations.
 - A project row the sync creates is inactive: it stays out of the project pickers, but every user sees it on the Projects page.
 - The counts leave out actions that failed.
 - "Send to Msync" never sends a copied row.
 
 First use, in order:
 
-1. Run `supabase/migrations/20261218_longdi_entry_id.sql`.
+1. Run `supabase/migrations/20261218_longdi_entry_id.sql` (applied to the live database on 2026-12-19).
 2. Extend the Sunday archive job to carry `longdi_entry_id`. Do this before the first real sync; otherwise an archived copy whose Entry later moves to another time is copied a second time. The job runs outside this repo and the database; its statement, with the column added:
 
    ```sql
