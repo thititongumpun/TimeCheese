@@ -3,6 +3,13 @@
 All notable changes to TimeCheese are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are git tags.
 
+## [Unreleased]
+
+### Fixed
+
+- **Editing an entry while the AI Worker is down** no longer keeps the old
+  summary. Msync gets the summary first, so it would have received the old text.
+
 ## [4.27.0] - 2026-12-19
 
 ### Added
