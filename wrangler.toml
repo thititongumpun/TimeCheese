@@ -4,3 +4,7 @@ compatibility_date = "2026-06-11"
 
 [ai]
 binding = "AI"
+
+[vars]
+# "true" = only signed-in, approved users can use the Worker. See "Cloudflare AI" in the README first.
+REQUIRE_LOGIN = "false"

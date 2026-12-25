@@ -27,3 +27,5 @@ dist-ssr
 .superpowers/
 
 .code-review-graph
+# Wrangler login and build cache
+.wrangler/

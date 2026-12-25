@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import worker, { restoreBracketTags, dropInventedTags, mergeTagGroups } from './cloudflare-ai'
 
 describe('restoreBracketTags', () => {
@@ -118,5 +118,70 @@ describe('fetch dispatch', () => {
     const mockRun = vi.fn()
     const res = await post({ task: 'translate' }, mockRun)
     expect(res.status).toBe(400)
+  })
+})
+
+describe('login check', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const run = vi.fn()
+  const settings = { REQUIRE_LOGIN: 'true', SUPABASE_URL: 'https://db.example/', SUPABASE_ANON_KEY: 'anon' }
+  const call = (authorization?: string, env: Record<string, string> = settings) => {
+    run.mockReset().mockResolvedValue({ response: '- Fixed.' })
+    return worker.fetch(
+      new Request('http://w', {
+        method: 'POST',
+        body: JSON.stringify({ description: 'fix' }),
+        headers: authorization ? { Authorization: authorization } : {},
+      }),
+      { AI: { run }, ...env } as never,
+    )
+  }
+  const supabaseSays = (body: unknown, status = 200) => {
+    const mock = vi.fn().mockResolvedValue(Response.json(body, { status }))
+    vi.stubGlobal('fetch', mock)
+    return mock
+  }
+
+  it('lets an approved user through and asks Supabase with their token', async () => {
+    const supabase = supabaseSays(true)
+    expect((await call('Bearer t')).status).toBe(200)
+    const [url, init] = supabase.mock.calls[0]
+    expect(url).toBe('https://db.example/rest/v1/rpc/is_approved')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer t', apikey: 'anon' })
+  })
+
+  it.each([
+    ['a user who is not approved', false, 200, 403],
+    ['an expired or made-up token', { message: 'JWT expired' }, 401, 401],
+    ['Supabase having a problem', { message: 'oops' }, 500, 503],
+    ['an answer that is not exactly true', 'true', 200, 403],
+  ])('refuses %s without using AI', async (_name, body, status, expected) => {
+    supabaseSays(body, status)
+    expect((await call('Bearer t')).status).toBe(expected)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses a request with no token, without asking Supabase', async () => {
+    const supabase = supabaseSays(true)
+    expect((await call()).status).toBe(401)
+    expect(supabase).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses when Supabase cannot be reached', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network')))
+    expect((await call('Bearer t')).status).toBe(503)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses when the check is on but not set up', async () => {
+    expect((await call('Bearer t', { REQUIRE_LOGIN: 'true' })).status).toBe(500)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('allows the Authorization header from the app (CORS)', async () => {
+    const res = await worker.fetch(new Request('http://w', { method: 'OPTIONS' }), {} as never)
+    expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Authorization')
   })
 })
