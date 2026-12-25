@@ -336,7 +336,7 @@ describe('timesheets service', () => {
     })
   })
 
-  it('updateTimesheet still saves the edit without ai_summary when Cloudflare AI fails', async () => {
+  it('updateTimesheet saves the edit and drops the outdated summary when Cloudflare AI fails', async () => {
     const readChain = makeChain({ data: { description: 'Old text' }, error: null })
     const writeChain = makeChain({ data: { id: '1' }, error: null })
     mockFrom.mockReturnValueOnce(readChain).mockReturnValueOnce(writeChain)
@@ -346,7 +346,7 @@ describe('timesheets service', () => {
 
     await expect(updateTimesheet('1', { description: 'New text' })).resolves.toBeDefined()
 
-    expect(writeChain.update).toHaveBeenCalledWith({ description: 'New text' })
+    expect(writeChain.update).toHaveBeenCalledWith({ description: 'New text', ai_summary: null })
   })
 
   it('updateArchivedTimesheet re-embeds when the description changed and never summarizes', async () => {

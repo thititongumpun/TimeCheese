@@ -241,12 +241,10 @@ export async function updateTimesheet(id: string, data: Partial<TimesheetInput>)
       .single()
 
     if (current?.description !== data.description) {
-      try {
-        const ai_summary = await summarizeDescription(data.description)
-        return supabase.from('timesheets').update({ ...data, ai_summary }).eq('id', id).select().single()
-      } catch {
-        // Worker down or unconfigured — still save the edit, leave the old summary alone.
-      }
+      // Worker down or unconfigured — still save the edit, and drop the old summary: it
+      // describes the old text, and Msync's Memo gets the summary before the description.
+      const ai_summary = await summarizeDescription(data.description).catch(() => null)
+      return supabase.from('timesheets').update({ ...data, ai_summary }).eq('id', id).select().single()
     }
   }
 
