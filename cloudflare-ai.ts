@@ -1,4 +1,4 @@
-const MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8'
+const MODEL = '@cf/mistralai/mistral-small-3.1-24b-instruct'
 const EMBED_MODEL = '@cf/baai/bge-m3' // 1024-dim, multilingual (Thai + English)
 const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo'
 
@@ -118,13 +118,14 @@ export function mergeTagGroups(summary: string): string {
       current = groups.get(line)!
       continue
     }
-    if (!line) continue
+    if (!line || line === '-') continue
     if (current) current.add(line)
     else preamble.push(line) // text before any heading — leave it alone
   }
 
   if (!order.length) return summary // no headings to merge
-  const sections = order.map((tag) => [tag, ...groups.get(tag)!].join('\n'))
+  // A heading with nothing under it (usually "[Other]") says nothing: leave it out.
+  const sections = order.filter((tag) => groups.get(tag)!.size).map((tag) => [tag, ...groups.get(tag)!].join('\n'))
   return (preamble.length ? [preamble.join('\n'), ...sections] : sections).join('\n\n')
 }
 
