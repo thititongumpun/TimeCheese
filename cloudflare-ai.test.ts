@@ -46,6 +46,10 @@ describe('mergeTagGroups', () => {
     expect(mergeTagGroups('[IMP]\n- Fix SFTP.\n\n[IMP]\n- Fix SFTP.')).toBe('[IMP]\n- Fix SFTP.')
   })
 
+  it('leaves out a heading with nothing under it', () => {
+    expect(mergeTagGroups('[IMP]\n- Fix SFTP.\n\n[Other]\n-')).toBe('[IMP]\n- Fix SFTP.')
+  })
+
   it('returns untagged text unchanged', () => {
     expect(mergeTagGroups('- Just a bullet.\n- Another.')).toBe('- Just a bullet.\n- Another.')
   })
