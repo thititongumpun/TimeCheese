@@ -5,6 +5,8 @@ All notable changes to TimeCheese are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [4.28.0] - 2026-12-25
+
 ### Added
 
 - **Login check for the AI Worker.** The app and the CLI now send the user's
