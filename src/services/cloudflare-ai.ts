@@ -1,3 +1,5 @@
+import { supabase } from '../lib/supabase'
+
 type CloudflareAiResponse = {
   summary?: unknown
   output?: unknown
@@ -24,9 +26,16 @@ async function callWorker(body: Record<string, unknown>): Promise<CloudflareAiRe
     throw new Error('Cloudflare AI endpoint is not configured.')
   }
 
+  // The Worker only answers signed-in users. getSession() renews an expired token.
+  const { data } = await supabase.auth.getSession()
+  const token = data.session?.access_token
+
   const response = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: JSON.stringify(body),
   })
 

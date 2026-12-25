@@ -142,10 +142,13 @@ interface AiBinding {
 
 interface Env {
   AI: AiBinding
+  SUPABASE_URL?: string
+  SUPABASE_ANON_KEY?: string
+  REQUIRE_LOGIN?: string // "true" turns the check on; see "Cloudflare AI" in the README
 }
 
 const corsHeaders = {
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Origin': '*',
 }
@@ -157,6 +160,33 @@ function json(body: unknown, status = 200) {
   })
 }
 
+// Asks Supabase whether the caller's login token belongs to an approved user. One call
+// covers both: Supabase rejects a bad or expired token, and is_approved() (the function
+// the RLS policies use) is false for anyone not approved yet.
+// Returns the error response to send, or null when the caller may go on.
+async function checkLogin(request: Request, env: Env): Promise<Response | null> {
+  const authorization = request.headers.get('Authorization') ?? ''
+  if (!/^Bearer \S+$/i.test(authorization)) return json({ error: 'Please sign in again.' }, 401)
+  if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
+    return json({ error: 'The Worker is missing SUPABASE_URL or SUPABASE_ANON_KEY.' }, 500)
+  }
+
+  let res: Response
+  try {
+    res = await fetch(`${env.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/rpc/is_approved`, {
+      method: 'POST',
+      headers: { Authorization: authorization, apikey: env.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+  } catch {
+    return json({ error: 'Could not check the login. Try again.' }, 503)
+  }
+  if (res.status === 401) return json({ error: 'Please sign in again.' }, 401)
+  if (!res.ok) return json({ error: 'Could not check the login. Try again.' }, 503)
+  const approved = await res.json().catch(() => false)
+  return approved === true ? null : json({ error: 'This account is not approved yet.' }, 403)
+}
+
 export default {
   async fetch(request: Request, env: Env) {
     if (request.method === 'OPTIONS') {
@@ -165,6 +195,11 @@ export default {
 
     if (request.method !== 'POST') {
       return json({ error: 'Method not allowed.' }, 405)
+    }
+
+    if (env.REQUIRE_LOGIN === 'true') {
+      const denied = await checkLogin(request, env)
+      if (denied) return denied
     }
 
     let body: {

@@ -61,6 +61,19 @@ npx wrangler deploy
 
 The Worker uses the `AI` binding in `wrangler.toml` and returns the corrected timesheet description as `summary`. `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are only needed by Wrangler during deployment; do not expose the API token through a `VITE_` environment variable.
 
+The Worker can ask Supabase whether the caller is a signed-in, approved user before it runs
+any AI. Apps older than this change send no login, so turn the check on in this order:
+
+1. Give the Worker the same Supabase values the app uses, then deploy it:
+   ```bash
+   npx wrangler secret put SUPABASE_URL
+   npx wrangler secret put SUPABASE_ANON_KEY
+   npx wrangler deploy
+   ```
+2. Release the app and update it on every machine. Pull the repo where you use `npm run timesheet`.
+3. Set `REQUIRE_LOGIN = "true"` in `wrangler.toml` and run `npx wrangler deploy` again.
+   An app that was not updated keeps saving entries, but without AI until it is.
+
 ## Jira integration (optional, per user)
 
 The **Jira** tab and the per-row "Mark done + close Jira" action drive Jira through each

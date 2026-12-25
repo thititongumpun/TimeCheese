@@ -1,5 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }))
+vi.mock('../lib/supabase', () => ({ supabase: { auth: { getSession } } }))
+
 import { summarizeDescription, embedText, chatOverContext, transcribeAudio, translateToEnglish } from './cloudflare-ai'
+
+beforeEach(() => {
+  getSession.mockResolvedValue({ data: { session: { access_token: 'login-token' } } })
+})
 
 function mockJson(body: unknown, status = 200) {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
@@ -26,9 +34,18 @@ describe('summarizeDescription', () => {
     )
     expect(fetch).toHaveBeenCalledWith('https://example.workers.dev', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer login-token' },
       body: JSON.stringify({ description: 'Prepare client report' }),
     })
+  })
+
+  it('sends no Authorization header when nobody is signed in', async () => {
+    vi.stubEnv('VITE_CLOUDFLARE_AI_URL', 'https://example.workers.dev')
+    getSession.mockResolvedValue({ data: { session: null } })
+    mockJson({ error: 'Please sign in again.' }, 401)
+
+    await expect(summarizeDescription('x')).rejects.toThrow('Please sign in again.')
+    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toEqual({ 'Content-Type': 'application/json' })
   })
 
   it('throws when the Worker request fails', async () => {
@@ -57,7 +74,7 @@ describe('embedText', () => {
     await expect(embedText('database tuning')).resolves.toEqual([0.1, 0.2, 0.3])
     expect(fetch).toHaveBeenCalledWith('https://example.workers.dev', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer login-token' },
       body: JSON.stringify({ task: 'embed', text: 'database tuning' }),
     })
   })
@@ -85,7 +102,7 @@ describe('chatOverContext', () => {
     )
     expect(fetch).toHaveBeenCalledWith('https://example.workers.dev', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer login-token' },
       body: JSON.stringify({ task: 'chat', question: 'what did I do?', context: '- entry' }),
     })
   })
@@ -104,7 +121,7 @@ describe('transcribeAudio', () => {
     await expect(transcribeAudio(new Blob(['ABC']))).resolves.toBe('Worked on billing module.')
     expect(fetch).toHaveBeenCalledWith('https://example.workers.dev', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer login-token' },
       body: JSON.stringify({ task: 'transcribe', audio: 'QUJD' }),
     })
   })
@@ -133,7 +150,7 @@ describe('translateToEnglish', () => {
     await expect(translateToEnglish('ทำ billing module')).resolves.toBe('- Worked on billing module.')
     expect(fetch).toHaveBeenCalledWith('https://example.workers.dev', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer login-token' },
       body: JSON.stringify({ task: 'translate', text: 'ทำ billing module' }),
     })
   })

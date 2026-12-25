@@ -5,6 +5,13 @@ All notable changes to TimeCheese are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **Login check for the AI Worker.** The app and the CLI now send the user's
+  login with each AI request, and the Worker can refuse anyone who is not a
+  signed-in, approved user. Off until `REQUIRE_LOGIN` is `"true"`; the README
+  has the order to do it in.
+
 ### Fixed
 
 - **Editing an entry while the AI Worker is down** no longer keeps the old
